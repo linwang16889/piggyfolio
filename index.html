@@ -525,9 +525,10 @@ async function sendChat(){
   if(geminiKey){
     try{
       const ctx=`你是 Piggyfolio 的 AI 投資顧問，繁體中文回答，簡短 1-3 句，不報明牌、不保證獲利。使用者持股：${holdings.map(h=>h.code+" "+h.shares+"股 成本"+h.cost).join("、")||"無"}，可用資金 ${cash} 元，大盤 ${(state.taiex||{}).close}。`;
-      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiKey}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:ctx+"\n使用者問題："+q}]}]})});
+      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${geminiKey}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:ctx+"\n使用者問題："+q}]}]})});
       const j=await r.json();ans=j?.candidates?.[0]?.content?.parts?.[0]?.text||"";
-    }catch(e){}
+      if(!ans&&j?.error)ans="Gemini 回應失敗（"+(j.error.message||j.error.status||"未知錯誤")+"），先用內建顧問回答："+advisorReply(q);
+    }catch(e){ans="Gemini 連線失敗，先用內建顧問回答："+advisorReply(q)}
   }
   if(!ans)ans=advisorReply(q);
   state.chat.push({role:"ai",text:ans});drawChat();
