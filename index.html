@@ -235,7 +235,7 @@ tbody tr:active{background:var(--surface2)}
     <section class="view" id="view-advisor">
       <div class="card">
         <h2>AI 投資顧問</h2>
-        <div class="sub">依你的持股、成本與可用資金回答。預設為內建規則顧問；若在設定頁填入你自己的 Gemini API Key，會改用 Gemini 回答（金鑰只存在你的瀏覽器）。</div>
+        <div class="sub">依你的持股、成本與可用資金回答。內建顧問不用金鑰就能用；若在設定頁填入你自己的 Gemini API Key，會改用 Gemini 回答（金鑰只存在你的瀏覽器）。</div>
         <div class="chatlog" id="chatlog"></div>
         <div class="chatrow">
           <input id="chatInput" placeholder="問問看，例如：我手上的股票今天有沒有風險？">
@@ -249,7 +249,7 @@ tbody tr:active{background:var(--surface2)}
       <div class="grid">
         <div class="card">
           <h2>Fugle 即時報價</h2>
-          <div class="sub">免費 Basic 方案即可。申請方式見 README。金鑰只存在你的瀏覽器，不會上傳。</div>
+          <div class="sub">不用金鑰也能看即時報價（預設用證交所 MIS）。想用 Fugle 的話，免費 Basic 方案即可，申請方式見 README。金鑰只存在你的瀏覽器，不會上傳。</div>
           <label>Fugle API Key</label>
           <input id="fugleKey" type="password" placeholder="未設定 — 在此貼上你的 Fugle API Key" autocomplete="off">
           <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
@@ -356,6 +356,21 @@ async function loadData(){
       }
       if(ok){state.live=true;state.source="fugle";badge.textContent="即時 · Fugle";badge.classList.add("live");return}
     }
+    /* 免金鑰即時報價：證交所 MIS（使用者瀏覽器直接抓，約 5 秒更新，不需任何 Key） */
+    try{
+      const codes=[...new Set([...holdings.map(h=>h.code),...pins,"2330","2454","2317"])];
+      const ex="tse_t00.tw|"+codes.map(c=>"tse_"+c+".tw").join("|");
+      const mis=await fetchJSON("https://mis.twse.com.tw/stock/api/getStockInfo.jsp?json=1&delay=0&ex_ch="+encodeURIComponent(ex));
+      const arr=(mis&&mis.msgArray)||[];
+      let ok=0;
+      for(const it of arr){
+        const code=String(it.c||"").replace(".tw","");
+        const z=parseFloat(it.z),y=parseFloat(it.y);
+        if(code==="t00"||it.c==="t00"){if(!isNaN(z)&&!isNaN(y)){state.taiex={close:z,chg:z-y,chgPct:(z-y)/y*100};ok++}continue}
+        if(!isNaN(z)&&!isNaN(y)){state.prices[code]={close:z,change:z-y,changePct:(z-y)/y*100};ok++}
+      }
+      if(ok){state.live=true;state.source="mis";badge.textContent="即時 · 證交所";badge.classList.add("live");return}
+    }catch(e){}
     const mi=await fetchJSON("https://openapi.twse.com.tw/v1/exchangeReport/MI_INDEX");
     const row=(mi||[]).find(r=>r["指數"]==="發行量加權股價指數");
     if(row){state.date=DEMO.date;state.source="twse";
@@ -509,14 +524,26 @@ function saveSnapshot(){
 /* ---------- AI 顧問 ---------- */
 function advisorReply(q){
   const p=portfolioCalc();
-  if(/風險|跌|停損/.test(q)){
+  const t=state.taiex||{close:DEMO.taiex,chg:0,chgPct:0};
+  const dir=t.chgPct<0?"偏弱":"偏強";
+  const held=holdings.map(h=>{const pr=priceOf(h.code)||h.cost;return {code:h.code,shares:h.shares,cost:h.cost,price:pr,pnl:(pr-h.cost)*h.shares,stop:h.stop}}); 
+  const losers=held.filter(h=>h.pnl<0),winners=held.filter(h=>h.pnl>=0);
+  const risky=held.filter(h=>h.stop&&h.price<h.stop).map(h=>h.code);
+  const summary=`大盤 ${fmtInt(t.close)} 點（${t.chg>0?"+":""}${fmt(t.chg)}，${pct(t.chgPct)}），今天${dir}。你持股 ${holdings.length} 檔，市值約 NT$ ${fmtInt(p.value)}，未實現損益 ${fmtInt(p.pnl)} 元，可用資金 NT$ ${fmtInt(cash)}。`;
+  if(/風險|跌|停損|賠|虧/.test(q)){
     if(!holdings.length)return "你還沒輸入持股，我沒辦法算個別風險。先在「持股」頁加入代號、股數與成本，我再幫你看停損。";
-    const risky=holdings.filter(h=>h.stop&&((priceOf(h.code)||h.cost)<h.stop)).map(h=>h.code);
-    return `目前持股 ${holdings.length} 檔，市值約 NT$ ${fmtInt(p.value)}，未實現損益 ${fmtInt(p.pnl)} 元。${risky.length?`其中 ${risky.join("、")} 已跌破你設的停損，建議你先檢視是否出場或減碼。`:"目前沒有持股跌破你設的停損。"}大盤今天${(state.taiex||{}).chgPct<0?"偏弱":"偏強"}，短線不要一次重押，留一點現金比較安心。`;
+    return summary+(risky.length?`其中 ${risky.join("、")} 已跌破你設的停損，建議先檢視是否出場或減碼。`:"目前沒有持股跌破你設的停損。")+(losers.length?`目前賠錢的有 ${losers.map(h=>h.code+"（"+fmtInt(h.pnl)+" 元）").join("、")}，先看是不是大盤拖累，還是個股本身轉弱。`:"目前持股沒有賠錢的。")+"短線不要一次重押，留一點現金比較安心。";
   }
-  if(/買|推薦|值得/.test(q))return `我不報明牌。依評分看，今天相對值得留意的是台積電、創意這類評分較高的股票，但買之前先看你的資金：可用資金 NT$ ${fmtInt(cash)}，單檔建議不超過 20%，並先設好停損。`;
-  if(/資金|現金|錢/.test(q))return `你現在可用資金 NT$ ${fmtInt(cash)}，持股市值 NT$ ${fmtInt(p.value)}。如果想加碼，建議分批、單次不超過資金的 20%。`;
-  return `我可以幫你看持股風險、資金運用與今天值得留意的股票。你目前持股 ${holdings.length} 檔，可用資金 NT$ ${fmtInt(cash)}。想問哪一檔，或是問「我手上的股票今天有沒有風險？」也可以。`;
+  if(/賣|出場|獲利了結/.test(q)){
+    if(!holdings.length)return summary+"你目前沒有持股，先想好要買什麼、設好停損再進場。";
+    return summary+(winners.length?`賺錢的有 ${winners.map(h=>h.code+"（+"+fmtInt(h.pnl)+" 元）").join("、")}，可以考慮分批獲利了結，不用一次全賣。`:"目前持股都在賠錢，先不要急著賣，先看停損有沒有被跌破。")+(risky.length?`但 ${risky.join("、")} 已破停損，建議優先處理。`:"");
+  }
+  if(/買|推薦|值得|進場/.test(q))return summary+`我不報明牌。依評分看，今天相對值得留意的是台積電、創意這類評分較高的股票，但買之前先看資金：單檔建議不超過可用資金的 20%，並先設好停損。`;
+  if(/資金|現金|錢|加碼/.test(q))return summary+`如果想加碼，建議分批、單次不超過資金的 20%，不要一次把現金用完。`;
+  if(/大盤|加權|指數|今天/.test(q))return summary+`今天該做的事在首頁「今天該做什麼」，最多 3 個核心動作，先做那 3 件就好。`;
+  if(/台積電|2330/.test(q)){const pr=priceOf("2330");return `台積電（2330）現價 ${pr?pr+" 元":"見個股頁"}。`+summary}
+  if(!holdings.length)return summary+`你還沒輸入持股與資金，先在「持股」頁填一下，我就能給你更貼身的建議，例如問「我手上的股票今天有沒有風險？」`;
+  return summary+`我可以幫你看持股風險、資金運用、該買還是該賣。直接問我，例如「該賣嗎」「今天大盤怎麼樣」。`;
 }
 async function sendChat(){
   const inp=$("#chatInput"),q=inp.value.trim();if(!q)return;
