@@ -468,16 +468,15 @@ function renderStocks(){
   $$("#stockTable tr[data-code]").forEach(tr=>tr.onclick=e=>{if(e.target.dataset.pin)return;openDetail(tr.dataset.code)});
   $$("#stockTable [data-pin]").forEach(b=>b.onclick=e=>{e.stopPropagation();const c=b.dataset.pin;pins=pins.includes(c)?pins.filter(x=>x!==c):[...pins,c];store.set("pins",pins);renderStocks();renderHome()});
 }
-function openDetail(code){
+async function openDetail(code){
   const s=stockOf(code);if(!s)return;
   const p=state.prices[code]||{close:s[3],change:s[4],changePct:s[5]};
   const sc=scoreOf(s),stop=p.close*0.92;
-  const hist=demoSeries(s[3]);
   $("#sheet").innerHTML=`
     <div style="display:flex;justify-content:space-between;align-items:start"><div><h2 style="font-size:22px">${s[1]} <span class="muted num">${s[0]}</span></h2><p class="muted">${s[2]} · 資料日 ${state.date}</p></div>
     <button class="btn ghost small" type="button" onclick="closeModal()">關閉</button></div>
     <div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap"><span class="big num">${fmt(p.close)}</span><span class="num ${cls(p.changePct)}" style="font-size:18px">${pct(p.changePct)}</span><span class="badge">AI 評分 ${sc} / 100</span></div>
-    <h3 style="margin:16px 0 6px">近三個月走勢（示意）</h3><canvas id="chart" width="640" height="180"></canvas>
+    <h3 style="margin:16px 0 6px">近三個月日 K 線 <span class="muted" id="chartSrc" style="font-size:13px">載入中…</span></h3><canvas id="chart" width="640" height="180"></canvas>
     <div class="kv"><span class="muted">本益比</span><b class="num">${s[6]==null?"—":s[6].toFixed(1)}</b></div>
     <div class="kv"><span class="muted">殖利率</span><b class="num">${s[7]==null?"—":s[7].toFixed(2)+"%"}</b></div>
     <div class="kv"><span class="muted">Beta</span><b class="num">${s[8]}</b></div>
@@ -489,7 +488,46 @@ function openDetail(code){
       <button class="btn ghost" type="button" onclick="togglePin('${s[0]}')">${pins.includes(s[0])?"取消釘選":"釘選關注"}</button>
     </div>`;
   $("#modal").classList.add("open");
-  drawChart($("#chart"),hist);
+  try{
+    const r=await fetch("/api/candles?code="+code+"&months=3");
+    const j=await r.json();
+    const cs=(j&&j.candles)||[];
+    if(cs.length>=5){
+      /* 今日即時 K：用現價更新最後一根（盤中會跟著現價走） */
+      const last=cs[cs.length-1],today=new Date().toISOString().slice(0,10);
+      if(last.date===today){last.close=p.close;last.high=Math.max(last.high,p.close);last.low=Math.min(last.low,p.close)}
+      else cs.push({date:today,open:last.close,high:Math.max(last.close,p.close),low:Math.min(last.close,p.close),close:p.close,volume:0});
+      const src=$("#chartSrc");if(src)src.textContent="真實日 K · 證交所"+(state.live?" · 今日即時":"");
+      drawCandles($("#chart"),cs);return;
+    }
+    throw new Error("no candles");
+  }catch(e){
+    const src=$("#chartSrc");if(src)src.textContent="示意走勢（真實 K 線暫時抓不到）";
+    drawChart($("#chart"),demoSeries(s[3]));
+  }
+}
+function drawCandles(cv,cs){
+  const ctx=cv.getContext("2d"),W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  const padT=8,padB=22,padR=6,volH=28;
+  let hi=-Infinity,lo=Infinity;cs.forEach(c=>{hi=Math.max(hi,c.high);lo=Math.min(lo,c.low)});
+  const rg=(hi-lo)||1,bodyH=H-padT-padB-volH;
+  const x=i=>padR+i/(cs.length-1||1)*(W-padR*2);
+  const y=v=>padT+(1-(v-lo)/rg)*bodyH;
+  ctx.strokeStyle="#232a31";ctx.beginPath();for(let i=1;i<4;i++){ctx.moveTo(0,padT+bodyH*i/4);ctx.lineTo(W,padT+bodyH*i/4)}ctx.stroke();
+  const bw=Math.max(2,Math.min(10,(W/cs.length)*0.6));
+  cs.forEach((c,i)=>{
+    const up=c.close>=c.open,col=up?"#e5484d":"#2f9e44";
+    ctx.strokeStyle=col;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x(i),y(c.high));ctx.lineTo(x(i),y(c.low));ctx.stroke();
+    ctx.fillStyle=col;const t=y(Math.max(c.open,c.close)),b=y(Math.min(c.open,c.close));
+    ctx.fillRect(x(i)-bw/2,t,bw,Math.max(1,b-t));
+    const vh=c.volume?Math.min(volH,(c.volume/Math.max(...cs.map(k=>k.volume||1)))*volH):0;
+    ctx.globalAlpha=0.45;ctx.fillRect(x(i)-bw/2,H-padB-vh,bw,vh);ctx.globalAlpha=1;
+  });
+  const ma=(n,col)=>{ctx.strokeStyle=col;ctx.lineWidth=1;ctx.beginPath();
+    cs.forEach((c,i)=>{const s=cs.slice(Math.max(0,i-n+1),i+1);const v=s.reduce((a,k)=>a+k.close,0)/s.length;i?ctx.lineTo(x(i),y(v)):ctx.moveTo(x(i),y(v))});ctx.stroke()};
+  ma(5,"#d9a441");ma(20,"#9aa3ab");
+  ctx.fillStyle="#9aa3ab";ctx.font="11px sans-serif";
+  ctx.fillText("紅漲綠跌 · 金線 MA5 · 灰線 MA20",padR,H-6);
 }
 window.closeModal=()=>$("#modal").classList.remove("open");
 window.togglePin=c=>{pins=pins.includes(c)?pins.filter(x=>x!==c):[...pins,c];store.set("pins",pins);renderStocks();renderHome();closeModal()};
