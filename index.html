@@ -191,7 +191,7 @@ tbody tr:active{background:var(--surface2)}
             <div style="align-self:end"><button class="btn" id="saveCashBtn" type="button">儲存資金</button></div>
           </div>
           <h2 style="margin-top:18px">壓力測試</h2>
-          <div class="sub">大盤跌 100 / 300 / 500 點，你的持股大概會怎樣（以個股 Beta 估算，僅供參考）。</div>
+          <div class="sub">大盤跌 300 / 1000 / 2000 點，你的持股大概會怎樣（以 Beta=1 概算，僅供參考）。</div>
           <div id="stress"></div>
         </div>
       </div>
@@ -287,6 +287,16 @@ tbody tr:active{background:var(--surface2)}
           <p class="muted" style="font-size:14px">Piggyfolio 僅供個人學習與投資紀錄使用，不構成投資建議，不保證獲利，不自動下單、不代客操作。買賣前請自行評估風險與停損。</p>
           <p class="muted" style="font-size:14px">隱私：本版本沒有任何使用統計、沒有監測、沒有後台。你的持股、資金與對話只存在你的瀏覽器，清除瀏覽器資料即消失。</p>
           <button class="btn danger" id="wipeBtn" type="button">清除本機全部資料</button>
+        </div>
+        <div class="card">
+          <h2>資料備份</h2>
+          <div class="sub">你的持股、資金、釘選、日誌只存在這個瀏覽器，換瀏覽器或清除資料就會消失。請定期匯出備份，換裝置時再匯入。</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" id="exportBtn" type="button">匯出備份（JSON）</button>
+            <label class="btn ghost" for="importFile" style="cursor:pointer">匯入備份</label>
+            <input id="importFile" type="file" accept="application/json" style="display:none">
+          </div>
+          <div class="notice" id="backupStatus">尚未備份。</div>
         </div>
       </div>
     </section>
@@ -384,6 +394,11 @@ async function loadData(){
   }
   DEMO.stocks.forEach(s=>{if(!state.prices[s[0]])state.prices[s[0]]={close:s[3],change:s[4],changePct:s[5]}});
   if(!state.taiex)state.taiex={close:DEMO.taiex,chg:DEMO.chg,chgPct:DEMO.chgPct};
+  try{
+    const codes=[...new Set([...DEMO.stocks.map(s=>s[0]),...holdings.map(h=>h.code),...pins])].join(",");
+    const fj=await fetchJSON("/api/fundamentals?codes="+codes);
+    if(fj&&fj.fundamentals){state.fund=fj.fundamentals;state.fundDate=fj.date}
+  }catch(e){}
 }
 /* ---------- 渲染 ---------- */
 function renderNav(){
@@ -418,11 +433,13 @@ function renderPortfolio(){
   $("#portValue").textContent="NT$ "+fmtInt(p.value+cash);
   $("#portDetail").innerHTML=`持股 ${holdings.length} 檔 · 市值 NT$ ${fmtInt(p.value)} · 未實現損益 <span class="${cls(p.pnl)} num">${p.pnl>0?"+":""}${fmtInt(p.pnl)}（${pct(p.pnlPct)}）</span> · 可用資金 NT$ ${fmtInt(cash)}`;
 }
+function fundOf(code){return (state.fund||{})[code]||null}
 function scoreOf(s){
   let sc=50;
   if(s[5]!=null)sc+=s[5]>2?12:s[5]>0?6:s[5]>-2?-4:-12;
-  if(s[6]!=null)sc+=s[6]<15?8:s[6]<30?2:s[6]>60?-8:0;
-  if(s[7]!=null)sc+=s[7]>1.5?6:0;
+  const f=fundOf(s[0]);
+  if(f&&f.pe!=null)sc+=f.pe<15?8:f.pe<30?2:f.pe>60?-8:0;
+  if(f&&f.yieldPct!=null)sc+=f.yieldPct>1.5?6:0;
   return Math.max(5,Math.min(95,sc));
 }
 function renderDecisions(){
@@ -447,9 +464,9 @@ function renderHoldings(){
     return `<div class="kv"><span><b>${s?s[1]:h.code}</b> ${h.code} · ${fmtInt(h.shares)} 股 @ ${fmt(h.cost)}<br><span class="muted">現價 ${fmt(p)} · 損益 <span class="${cls(pl)} num">${pl>0?"+":""}${fmtInt(pl)}</span>${h.stop?` · 停損 ${fmt(h.stop)}`:""}</span></span>
     <button class="btn ghost small" type="button" onclick="delHolding(${i})">刪除</button></div>`}).join("")
     :"<p class='muted'>還沒有持股，請用上方表單加入。</p>";
-  $("#stress").innerHTML=[100,300,500].map(pts=>{
+  $("#stress").innerHTML=[300,1000,2000].map(pts=>{
     let loss=0,worst=null;
-    holdings.forEach(h=>{const s=stockOf(h.code);const beta=s?s[8]:1;const l=(priceOf(h.code)||h.cost)*h.shares*beta*pts/(state.taiex?state.taiex.close:DEMO.taiex);loss+=l;if(!worst||l>worst.l)worst={code:h.code,l}});
+    holdings.forEach(h=>{const l=(priceOf(h.code)||h.cost)*h.shares*pts/(state.taiex?state.taiex.close:DEMO.taiex);loss+=l;if(!worst||l>worst.l)worst={code:h.code,l}});
     return `<div class="kv"><span>大盤跌 ${pts} 點</span><b class="num down">約 -NT$ ${fmtInt(loss)}</b></div>`}).join("");
 }
 window.delHolding=i=>{const h=holdings[i];holdings.splice(i,1);store.set("holdings",holdings);addJournal(`賣出／刪除持股 ${h.code} ${fmtInt(h.shares)} 股`);renderHoldings();renderHome()};
@@ -462,7 +479,7 @@ function renderStocks(){
     const p=state.prices[s[0]]||{close:s[3],change:s[4],changePct:s[5]};
     return `<tr data-code="${s[0]}"><td><b>${s[1]}</b><br><span class="muted">${s[0]} · ${s[2]}</span></td>
     <td class="num">${fmt(p.close)}</td><td class="num ${cls(p.changePct)}">${pct(p.changePct)}</td>
-    <td class="num">${s[6]==null?"—":s[6].toFixed(1)}</td><td class="num">${s[7]==null?"—":s[7].toFixed(2)+"%"}</td>
+    <td class="num">${(()=>{const f=fundOf(s[0]);return f&&f.pe!=null?f.pe.toFixed(1):"—"})()}</td><td class="num">${(()=>{const f=fundOf(s[0]);return f&&f.yieldPct!=null?f.yieldPct.toFixed(2)+"%":"—"})()}</td>
     <td><button type="button" class="star ${pins.includes(s[0])?"on":""}" data-pin="${s[0]}" aria-label="釘選">★</button></td></tr>`}).join("")
     ||`<tr><td colspan="6" class="muted">找不到符合的股票。</td></tr>`;
   $$("#stockTable tr[data-code]").forEach(tr=>tr.onclick=e=>{if(e.target.dataset.pin)return;openDetail(tr.dataset.code)});
@@ -477,9 +494,10 @@ async function openDetail(code){
     <button class="btn ghost small" type="button" onclick="closeModal()">關閉</button></div>
     <div style="display:flex;gap:18px;align-items:baseline;flex-wrap:wrap"><span class="big num">${fmt(p.close)}</span><span class="num ${cls(p.changePct)}" style="font-size:18px">${pct(p.changePct)}</span><span class="badge">AI 評分 ${sc} / 100</span></div>
     <h3 style="margin:16px 0 6px">近三個月日 K 線 <span class="muted" id="chartSrc" style="font-size:13px">載入中…</span></h3><canvas id="chart" width="640" height="180"></canvas>
-    <div class="kv"><span class="muted">本益比</span><b class="num">${s[6]==null?"—":s[6].toFixed(1)}</b></div>
-    <div class="kv"><span class="muted">殖利率</span><b class="num">${s[7]==null?"—":s[7].toFixed(2)+"%"}</b></div>
-    <div class="kv"><span class="muted">Beta</span><b class="num">${s[8]}</b></div>
+    <div class="kv"><span class="muted">本益比</span><b class="num">${(()=>{const f=fundOf(s[0]);return f&&f.pe!=null?f.pe.toFixed(1):"—"})()}</b></div>
+    <div class="kv"><span class="muted">殖利率</span><b class="num">${(()=>{const f=fundOf(s[0]);return f&&f.yieldPct!=null?f.yieldPct.toFixed(2)+"%":"—"})()}</b></div>
+    <div class="kv"><span class="muted">股價淨值比</span><b class="num">${(()=>{const f=fundOf(s[0]);return f&&f.pb!=null?f.pb.toFixed(2):"—"})()}</b></div>
+    <div class="kv"><span class="muted">財報數據來源</span><b>${(()=>{const f=fundOf(s[0]);return f&&f.date?("證交所 · "+f.date):"暫時抓不到，顯示 —"})()}</b></div>
     <div class="kv"><span class="muted">白話解讀</span><b>${sc>=60?"體質與動能相對較好，適合分批留意。":sc>=45?"中性，等待更好的價位或動能轉強。":"短線偏弱，不建議追高。"}</b></div>
     <h3 style="margin:16px 0 6px">操作建議（僅供參考）</h3>
     <p class="muted">能不能買：${sc>=60?"可以分批留意":"先觀望"}。買多少：以可用資金 NT$ ${fmtInt(cash)} 估算，單檔建議不超過資金 20%。停損：約 ${fmt(stop)} 元（現價 -8%）。</p>
@@ -636,6 +654,27 @@ function bind(){
   $("#clearGeminiBtn").onclick=()=>{geminiKey="";store.set("geminiKey","");$("#geminiKey").value=""};
   if(geminiKey)$("#geminiKey").value=geminiKey;
   $("#wipeBtn").onclick=()=>{if(!confirm("確定清除本機全部 Piggyfolio 資料嗎？持股、日誌與金鑰都會消失。"))return;Object.keys(localStorage).filter(k=>k.startsWith("piggyfolio:")).forEach(k=>localStorage.removeItem(k));location.reload()};
+  $("#exportBtn").onclick=()=>{
+    const data={app:"piggyfolio",version:1,exportedAt:new Date().toISOString(),holdings,cash,pins,journal:state.journal,history:state.hist};
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="piggyfolio-backup.json";a.click();
+    URL.revokeObjectURL(a.href);$("#backupStatus").textContent="已匯出備份 "+new Date().toLocaleString()+ "，請妥善保存。";
+  };
+  $("#importFile").onchange=e=>{
+    const f=e.target.files[0];if(!f)return;
+    const r=new FileReader();
+    r.onload=()=>{try{
+      const d=JSON.parse(r.result);
+      if(d.app!=="piggyfolio")throw new Error("not piggyfolio");
+      if(Array.isArray(d.holdings)){holdings=d.holdings;store.set("holdings",holdings)}
+      if(typeof d.cash==="number"){cash=d.cash;store.set("cash",cash)}
+      if(Array.isArray(d.pins)){pins=d.pins;store.set("pins",pins)}
+      if(Array.isArray(d.journal)){state.journal=d.journal;store.set("journal",state.journal)}
+      if(Array.isArray(d.history)){state.hist=d.history;store.set("history",state.hist)}
+      $("#backupStatus").textContent="備份已匯入，請重新整理頁面。";location.reload();
+    }catch(err){$("#backupStatus").textContent="匯入失敗：不是有效的 Piggyfolio 備份檔。"}};
+    r.readAsText(f);e.target.value="";
+  };
   $("#modal").addEventListener("click",e=>{if(e.target.id==="modal")closeModal()});
   document.addEventListener("keydown",e=>{if(e.key==="Escape")closeModal()});
   if(fugleKey)$("#fugleKey").value=fugleKey;
