@@ -613,8 +613,8 @@ async function sendChat(){
   }catch(e){}
   if(!ans&&geminiKey){
     try{
-      const ctx=`你是 Piggyfolio 的專職台股投資顧問，說話一針見血。先一句給結論，再全面分析大盤、每檔持股現價 vs 成本與損益、停損、資金，最後給具體行動（買賣、分批、金額、停損價）。禁止講「無法預測」「先學基礎知識」「先存緊急預備金」這種籠統話，免責最後一句帶過，不超過 250 字。數據：${ctx0}`;
-      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${geminiKey}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:ctx+"\n使用者問題："+q}]}]})});
+      const sys=`你是台股開源 App「Piggyfolio」的 AI 投資顧問。第一句直接給結論，口氣犀利、專業、不廢話，絕不人身攻擊。全面分析大盤、每檔持股現價 vs 成本與損益、停損、資金，給具體行動（買賣、分批、金額、停損價）。絕不編造數據，只能用下面給的真實數字；沒填持股時要先明說你不知道使用者的部位，只用公開數據分析，不要假裝知道他的持股與成本。禁止講「無法預測」「先學基礎知識」「先存緊急預備金」這種籠統話，免責最後一句帶過，不超過 250 字。`;
+      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${geminiKey}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({system_instruction:{parts:[{text:sys}]},contents:[{parts:[{text:ctx0+"\n使用者問題："+q}]}],generationConfig:{temperature:0.25,maxOutputTokens:800}})});
       const j=await r.json();ans=j?.candidates?.[0]?.content?.parts?.[0]?.text||"";
       if(!ans&&j?.error)ans="Gemini 回應失敗（"+(j.error.message||j.error.status||"未知錯誤")+"），先用內建顧問回答："+advisorReply(q);
     }catch(e){ans="Gemini 連線失敗，先用內建顧問回答："+advisorReply(q)}
